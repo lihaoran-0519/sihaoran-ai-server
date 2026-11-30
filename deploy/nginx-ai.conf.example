@@ -1,0 +1,39 @@
+# 门户 sihaoran.cn 下挂载 /ai
+# 前端静态资源 → /ai/
+# 后端 API     → /ai/api/
+
+upstream sihaoran_ai_backend {
+    server 127.0.0.1:8080;
+    keepalive 32;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name sihaoran.cn www.sihaoran.cn;
+
+    # ssl_certificate     /path/to/fullchain.pem;
+    # ssl_certificate_key /path/to/privkey.pem;
+
+    # Vue 构建产物（index.html + assets）
+    location /ai/ {
+        alias /var/www/sihaoran-ai-web/;
+        try_files $uri $uri/ /ai/index.html;
+    }
+
+    # Spring Boot：context-path 已是 /ai/api
+    location /ai/api/ {
+        proxy_pass http://sihaoran_ai_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # SSE / 流式聊天
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        chunked_transfer_encoding on;
+    }
+}
