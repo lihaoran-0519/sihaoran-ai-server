@@ -6,7 +6,9 @@ import cn.sihaoran.ai.dto.chat.ChatRequest;
 import cn.sihaoran.ai.entity.Conversation;
 import cn.sihaoran.ai.entity.Message;
 import cn.sihaoran.ai.entity.MessageRole;
+import cn.sihaoran.ai.entity.User;
 import cn.sihaoran.ai.llm.LlmChatMessage;
+import cn.sihaoran.ai.llm.LlmUsage;
 import cn.sihaoran.ai.llm.OpenAiCompatibleClient;
 import cn.sihaoran.ai.repository.MessageRepository;
 import org.slf4j.Logger;
@@ -18,6 +20,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -28,12 +31,12 @@ public class ChatService {
 
     private static final Logger log = LoggerFactory.getLogger(ChatService.class);
     private static final long SSE_TIMEOUT_MS = 180_000L;
-
     private final ConversationService conversationService;
     private final MessageRepository messageRepository;
     private final MessageWriteService messageWriteService;
     private final OpenAiCompatibleClient llmClient;
     private final AppProperties appProperties;
+    private final QuotaService quotaService;
     private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "llm-stream");
         t.setDaemon(true);
@@ -44,15 +47,19 @@ public class ChatService {
                        MessageRepository messageRepository,
                        MessageWriteService messageWriteService,
                        OpenAiCompatibleClient llmClient,
-                       AppProperties appProperties) {
+                       AppProperties appProperties,
+                       QuotaService quotaService) {
         this.conversationService = conversationService;
         this.messageRepository = messageRepository;
         this.messageWriteService = messageWriteService;
         this.llmClient = llmClient;
         this.appProperties = appProperties;
+        this.quotaService = quotaService;
     }
 
     public SseEmitter streamChat(Long userId, ChatRequest request) {
+        quotaService.assertHasQuota(userId);
+
         Conversation conversation = conversationService.requireOwned(userId, request.getConversationId());
         String userContent = request.getContent().trim();
         if (!StringUtils.hasText(userContent)) {
@@ -68,11 +75,15 @@ public class ChatService {
         emitter.onTimeout(() -> log.info("SSE timeout, conversationId={}", conversation.getId()));
         emitter.onCompletion(() -> log.debug("SSE completed, conversationId={}", conversation.getId()));
 
-        executor.execute(() -> doStream(emitter, conversation.getId(), history, userMessage.getId()));
+        executor.execute(() -> doStream(emitter, userId, conversation.getId(), history, userMessage.getId()));
         return emitter;
     }
 
-    private void doStream(SseEmitter emitter, Long conversationId, List<LlmChatMessage> history, Long userMessageId) {
+    private void doStream(SseEmitter emitter,
+                          Long userId,
+                          Long conversationId,
+                          List<LlmChatMessage> history,
+                          Long userMessageId) {
         StringBuilder full = new StringBuilder();
         try {
             sendEvent(emitter, "meta", Map.of(
@@ -80,7 +91,7 @@ public class ChatService {
                     "userMessageId", userMessageId
             ));
 
-            llmClient.streamChat(history, delta -> {
+            LlmUsage usage = llmClient.streamChat(history, delta -> {
                 full.append(delta);
                 try {
                     sendEvent(emitter, "delta", Map.of("content", delta));
@@ -90,11 +101,16 @@ public class ChatService {
             });
 
             Message assistant = messageWriteService.save(conversationId, MessageRole.ASSISTANT, full.toString());
+            User after = quotaService.consumeTokens(userId, usage);
 
-            sendEvent(emitter, "done", Map.of(
-                    "assistantMessageId", assistant.getId(),
-                    "content", full.toString()
-            ));
+            Map<String, Object> done = new HashMap<>();
+            done.put("assistantMessageId", assistant.getId());
+            done.put("content", full.toString());
+            done.put("tokenUsedDelta", usage.totalTokens());
+            done.put("tokenQuota", after.getTokenQuota());
+            done.put("tokenUsed", after.getTokenUsed());
+            done.put("tokenRemaining", after.remainingTokens());
+            sendEvent(emitter, "done", done);
             emitter.complete();
         } catch (StreamInterruptedException ex) {
             log.info("SSE client disconnected, conversationId={}", conversationId);

@@ -7,6 +7,7 @@ import cn.sihaoran.ai.dto.auth.LoginRequest;
 import cn.sihaoran.ai.dto.auth.RefreshRequest;
 import cn.sihaoran.ai.dto.auth.RegisterRequest;
 import cn.sihaoran.ai.entity.User;
+import cn.sihaoran.ai.entity.UserRole;
 import cn.sihaoran.ai.repository.UserRepository;
 import cn.sihaoran.ai.security.JwtService;
 import cn.sihaoran.ai.security.UserPrincipal;
@@ -56,6 +57,9 @@ public class AuthService {
         user.setEmail(email);
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
         user.setStatus(1);
+        user.setRole(UserRole.USER);
+        user.setTokenQuota(User.DEFAULT_TOKEN_QUOTA);
+        user.setTokenUsed(0L);
         userRepository.save(user);
 
         return buildAuthResponse(user);
@@ -94,7 +98,7 @@ public class AuthService {
     public AuthResponse.UserProfile me(UserPrincipal principal) {
         User user = userRepository.findById(principal.getId())
                 .orElseThrow(() -> new BusinessException(404, "用户不存在"));
-        return new AuthResponse.UserProfile(user.getId(), user.getUsername(), user.getEmail());
+        return AuthResponse.UserProfile.from(user);
     }
 
     private AuthResponse buildAuthResponse(User user) {
@@ -106,7 +110,7 @@ public class AuthService {
                 refresh,
                 "Bearer",
                 expiresIn,
-                new AuthResponse.UserProfile(user.getId(), user.getUsername(), user.getEmail())
+                AuthResponse.UserProfile.from(user)
         );
     }
 }

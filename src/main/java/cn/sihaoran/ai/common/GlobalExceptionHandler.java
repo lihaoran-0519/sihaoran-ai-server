@@ -24,7 +24,8 @@ public class GlobalExceptionHandler {
         HttpStatus status = ex.getCode() >= 500 ? HttpStatus.INTERNAL_SERVER_ERROR
                 : (ex.getCode() == 401 ? HttpStatus.UNAUTHORIZED
                 : (ex.getCode() == 403 ? HttpStatus.FORBIDDEN
-                : (ex.getCode() == 404 ? HttpStatus.NOT_FOUND : HttpStatus.BAD_REQUEST)));
+                : (ex.getCode() == 404 ? HttpStatus.NOT_FOUND
+                : (ex.getCode() == 429 ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.BAD_REQUEST))));
         return ResponseEntity.status(status).body(ApiResponse.fail(ex.getCode(), ex.getMessage()));
     }
 

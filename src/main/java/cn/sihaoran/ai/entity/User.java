@@ -15,6 +15,8 @@ import java.time.Instant;
 @Table(name = "users")
 public class User {
 
+    public static final long DEFAULT_TOKEN_QUOTA = 3000L;
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -32,6 +34,15 @@ public class User {
     @Column(nullable = false)
     private Integer status = 1;
 
+    @Column(nullable = false, length = 32)
+    private String role = UserRole.USER;
+
+    @Column(name = "token_quota", nullable = false)
+    private Long tokenQuota = DEFAULT_TOKEN_QUOTA;
+
+    @Column(name = "token_used", nullable = false)
+    private Long tokenUsed = 0L;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -43,6 +54,15 @@ public class User {
         Instant now = Instant.now();
         createdAt = now;
         updatedAt = now;
+        if (role == null) {
+            role = UserRole.USER;
+        }
+        if (tokenQuota == null) {
+            tokenQuota = DEFAULT_TOKEN_QUOTA;
+        }
+        if (tokenUsed == null) {
+            tokenUsed = 0L;
+        }
     }
 
     @PreUpdate
@@ -90,6 +110,30 @@ public class User {
         this.status = status;
     }
 
+    public String getRole() {
+        return role;
+    }
+
+    public void setRole(String role) {
+        this.role = role;
+    }
+
+    public Long getTokenQuota() {
+        return tokenQuota;
+    }
+
+    public void setTokenQuota(Long tokenQuota) {
+        this.tokenQuota = tokenQuota;
+    }
+
+    public Long getTokenUsed() {
+        return tokenUsed;
+    }
+
+    public void setTokenUsed(Long tokenUsed) {
+        this.tokenUsed = tokenUsed;
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
     }
@@ -100,5 +144,15 @@ public class User {
 
     public boolean isActive() {
         return status != null && status == 1;
+    }
+
+    public long remainingTokens() {
+        long quota = tokenQuota == null ? 0L : tokenQuota;
+        long used = tokenUsed == null ? 0L : tokenUsed;
+        return Math.max(0L, quota - used);
+    }
+
+    public boolean hasQuotaRemaining() {
+        return remainingTokens() > 0;
     }
 }

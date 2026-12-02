@@ -26,7 +26,7 @@ import java.util.function.Consumer;
 
 /**
  * OpenAI Chat Completions 兼容客户端（智谱 / 通义 / DeepSeek 等均可）。
- * 流式：读取 text/event-stream，解析 data: {...} 中的 delta.content。
+ * 流式：读取 text/event-stream，解析 data: {...} 中的 delta.content 与 usage。
  */
 @Component
 public class OpenAiCompatibleClient {
@@ -45,7 +45,7 @@ public class OpenAiCompatibleClient {
                 .build();
     }
 
-    public void streamChat(List<LlmChatMessage> messages, Consumer<String> onDelta) {
+    public LlmUsage streamChat(List<LlmChatMessage> messages, Consumer<String> onDelta) {
         AppProperties.Llm llm = properties.getLlm();
         if (!StringUtils.hasText(llm.getApiKey())) {
             throw new BusinessException(500, "大模型 API Key 未配置，请设置 LLM_API_KEY");
@@ -55,29 +55,22 @@ public class OpenAiCompatibleClient {
         }
 
         String url = trimTrailingSlash(llm.getBaseUrl()) + "/chat/completions";
-        Map<String, Object> body = new HashMap<>();
-        body.put("model", llm.getModel());
-        body.put("messages", messages);
-        body.put("stream", true);
-
         try {
-            byte[] payload = objectMapper.writeValueAsBytes(body);
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .timeout(llm.getReadTimeout())
-                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + llm.getApiKey())
-                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
-                    .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE)
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
-                    .build();
-
-            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> response = sendStreamRequest(url, messages, true);
+            if (response.statusCode() == 400) {
+                // 部分兼容服务不支持 stream_options，去掉后重试
+                String err = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
+                log.info("LLM rejected stream_options, retry without. body={}", err);
+                response = sendStreamRequest(url, messages, false);
+            }
             if (response.statusCode() >= 400) {
                 String err = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
                 log.warn("LLM HTTP {}: {}", response.statusCode(), err);
                 throw new BusinessException(502, mapProviderError(response.statusCode(), err));
             }
 
+            StringBuilder completion = new StringBuilder();
+            LlmUsage usage = null;
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
                 String line;
@@ -92,12 +85,22 @@ public class OpenAiCompatibleClient {
                     if ("[DONE]".equals(data)) {
                         break;
                     }
-                    String delta = extractDelta(data);
-                    if (StringUtils.hasText(delta)) {
-                        onDelta.accept(delta);
+                    ParsedChunk chunk = parseChunk(data);
+                    if (chunk.usage() != null) {
+                        usage = chunk.usage();
+                    }
+                    if (StringUtils.hasText(chunk.delta())) {
+                        completion.append(chunk.delta());
+                        onDelta.accept(chunk.delta());
                     }
                 }
             }
+
+            if (usage != null && usage.totalTokens() > 0) {
+                return usage;
+            }
+            String promptApprox = approximatePrompt(messages);
+            return LlmUsage.estimateFromText(promptApprox, completion.toString());
         } catch (BusinessException ex) {
             throw ex;
         } catch (InterruptedException ex) {
@@ -109,22 +112,76 @@ public class OpenAiCompatibleClient {
         }
     }
 
-    private String extractDelta(String data) throws Exception {
+    private HttpResponse<InputStream> sendStreamRequest(String url,
+                                                        List<LlmChatMessage> messages,
+                                                        boolean includeUsageOption) throws Exception {
+        AppProperties.Llm llm = properties.getLlm();
+        Map<String, Object> body = new HashMap<>();
+        body.put("model", llm.getModel());
+        body.put("messages", messages);
+        body.put("stream", true);
+        if (includeUsageOption) {
+            body.put("stream_options", Map.of("include_usage", true));
+        }
+        byte[] payload = objectMapper.writeValueAsBytes(body);
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(llm.getReadTimeout())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + llm.getApiKey())
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
+                .build();
+        return httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+    }
+
+    private static String approximatePrompt(List<LlmChatMessage> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (LlmChatMessage m : messages) {
+            if (m != null && m.content() != null) {
+                sb.append(m.content());
+            }
+        }
+        return sb.toString();
+    }
+
+    private ParsedChunk parseChunk(String data) throws Exception {
         JsonNode root = objectMapper.readTree(data);
+        LlmUsage usage = extractUsage(root.path("usage"));
+
+        String deltaText = null;
         JsonNode choices = root.path("choices");
-        if (!choices.isArray() || choices.isEmpty()) {
+        if (choices.isArray() && !choices.isEmpty()) {
+            JsonNode delta = choices.get(0).path("delta");
+            if (delta.hasNonNull("content")) {
+                deltaText = delta.get("content").asText();
+            } else {
+                JsonNode message = choices.get(0).path("message");
+                if (message.hasNonNull("content")) {
+                    deltaText = message.get("content").asText();
+                }
+            }
+        }
+        return new ParsedChunk(deltaText, usage);
+    }
+
+    private static LlmUsage extractUsage(JsonNode usageNode) {
+        if (usageNode == null || usageNode.isMissingNode() || usageNode.isNull()) {
             return null;
         }
-        JsonNode delta = choices.get(0).path("delta");
-        if (delta.hasNonNull("content")) {
-            return delta.get("content").asText();
+        long prompt = usageNode.path("prompt_tokens").asLong(0L);
+        long completion = usageNode.path("completion_tokens").asLong(0L);
+        long total = usageNode.path("total_tokens").asLong(0L);
+        if (total <= 0 && (prompt > 0 || completion > 0)) {
+            total = prompt + completion;
         }
-        // 部分兼容实现把内容放在 message.content
-        JsonNode message = choices.get(0).path("message");
-        if (message.hasNonNull("content")) {
-            return message.get("content").asText();
+        if (total <= 0 && prompt <= 0 && completion <= 0) {
+            return null;
         }
-        return null;
+        return new LlmUsage(prompt, completion, total);
     }
 
     private String mapProviderError(int status, String body) {
@@ -134,6 +191,7 @@ public class OpenAiCompatibleClient {
         if (status == 429) {
             return "大模型请求过于频繁，请稍后重试";
         }
+        // 部分兼容服务不认 stream_options，由上层重试不带该字段；此处仅映射文案
         if (body != null && body.length() > 200) {
             return "大模型服务异常 (" + status + ")";
         }
@@ -145,5 +203,8 @@ public class OpenAiCompatibleClient {
             return url.substring(0, url.length() - 1);
         }
         return url;
+    }
+
+    private record ParsedChunk(String delta, LlmUsage usage) {
     }
 }
