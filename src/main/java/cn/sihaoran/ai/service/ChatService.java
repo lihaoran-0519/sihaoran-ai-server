@@ -99,7 +99,8 @@ public class ChatService {
         } catch (StreamInterruptedException ex) {
             log.info("SSE client disconnected, conversationId={}", conversationId);
             persistPartialAssistant(conversationId, full.toString());
-            emitter.completeWithError(ex.getCause());
+            // 不要 completeWithError：会触发已提交响应上的 /error 分发，被 Security 拒绝
+            safeComplete(emitter);
         } catch (BusinessException ex) {
             persistPartialAssistant(conversationId, full.toString());
             try {
@@ -107,7 +108,7 @@ public class ChatService {
             } catch (IOException ignored) {
                 // ignore
             }
-            emitter.completeWithError(ex);
+            safeComplete(emitter);
         } catch (Exception ex) {
             log.error("Chat stream error, conversationId={}", conversationId, ex);
             persistPartialAssistant(conversationId, full.toString());
@@ -116,7 +117,15 @@ public class ChatService {
             } catch (IOException ignored) {
                 // ignore
             }
-            emitter.completeWithError(ex);
+            safeComplete(emitter);
+        }
+    }
+
+    private void safeComplete(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (Exception ignored) {
+            // ignore
         }
     }
 
