@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
     username        VARCHAR(64)  NOT NULL,
     email           VARCHAR(128) NULL,
     password_hash   VARCHAR(100) NOT NULL,
-    status          TINYINT      NOT NULL DEFAULT 1 COMMENT '1=active 0=disabled',
+    status          INT          NOT NULL DEFAULT 1 COMMENT '1=active 0=disabled',
     created_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at      DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     UNIQUE KEY uk_users_username (username),
