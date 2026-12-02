@@ -78,18 +78,9 @@ public class ChatService {
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         emitter.onTimeout(() -> log.info("SSE timeout, conversationId={}", conversation.getId()));
         emitter.onCompletion(() -> log.debug("SSE completed, conversationId={}", conversation.getId()));
+        emitter.onError(ex -> log.info("SSE error, conversationId={}: {}", conversation.getId(), ex.toString()));
 
-        // 尽早推送 meta，让浏览器尽快进入流式读取，避免长时间空白
-        try {
-            sendEvent(emitter, "meta", Map.of(
-                    "conversationId", conversation.getId(),
-                    "userMessageId", userMessage.getId(),
-                    "model", endpoint.modelId()
-            ));
-        } catch (IOException ex) {
-            throw new BusinessException(502, "建立流式连接失败");
-        }
-
+        // 必须先 return emitter，再在异步线程里 send；return 前 send 会导致 emitter 提前 complete
         executor.execute(() -> doStream(emitter, userId, conversation.getId(), history, userMessage.getId(), endpoint));
         return emitter;
     }
@@ -102,11 +93,22 @@ public class ChatService {
                           LlmModelService.ResolvedEndpoint endpoint) {
         StringBuilder full = new StringBuilder();
         try {
+            // 稍等一拍，确保 MVC 已把 emitter 绑定到响应
+            Thread.sleep(20);
+
+            sendEvent(emitter, "meta", Map.of(
+                    "conversationId", conversationId,
+                    "userMessageId", userMessageId,
+                    "model", endpoint.modelId()
+            ));
+
             LlmUsage usage = llmClient.streamChat(endpoint, history, delta -> {
                 full.append(delta);
                 try {
                     sendEvent(emitter, "delta", Map.of("content", delta));
                 } catch (IOException e) {
+                    throw new StreamInterruptedException(e);
+                } catch (IllegalStateException e) {
                     throw new StreamInterruptedException(e);
                 }
             });
@@ -123,17 +125,16 @@ public class ChatService {
             done.put("tokenUsed", after.getTokenUsed());
             done.put("tokenRemaining", after.remainingTokens());
             sendEvent(emitter, "done", done);
-            emitter.complete();
+            safeComplete(emitter);
         } catch (StreamInterruptedException ex) {
             log.info("SSE client disconnected, conversationId={}", conversationId);
             persistPartialAssistant(conversationId, full.toString());
-            // 不要 completeWithError：会触发已提交响应上的 /error 分发，被 Security 拒绝
             safeComplete(emitter);
         } catch (BusinessException ex) {
             persistPartialAssistant(conversationId, full.toString());
             try {
                 sendEvent(emitter, "error", Map.of("message", ex.getMessage()));
-            } catch (IOException ignored) {
+            } catch (Exception ignored) {
                 // ignore
             }
             safeComplete(emitter);
@@ -142,7 +143,7 @@ public class ChatService {
             persistPartialAssistant(conversationId, full.toString());
             try {
                 sendEvent(emitter, "error", Map.of("message", "生成失败，请稍后重试"));
-            } catch (IOException ignored) {
+            } catch (Exception ignored) {
                 // ignore
             }
             safeComplete(emitter);

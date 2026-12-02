@@ -120,6 +120,9 @@ public class OpenAiCompatibleClient {
             return LlmUsage.estimateFromText(promptApprox, completion.toString());
         } catch (BusinessException ex) {
             throw ex;
+        } catch (RuntimeException ex) {
+            // 例如 SSE 客户端断开时 ChatService 抛出的中断异常，原样上抛
+            throw ex;
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new BusinessException(502, "调用大模型被中断");
