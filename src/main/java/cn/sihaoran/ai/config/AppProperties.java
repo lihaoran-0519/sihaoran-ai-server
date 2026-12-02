@@ -118,6 +118,8 @@ public class AppProperties {
         private String baseUrl;
         private String apiKey;
         private String label;
+        /** 是否在流式请求中带 stream_options.include_usage（部分网关会拖慢或拒识） */
+        private Boolean includeStreamUsage = Boolean.FALSE;
 
         public String getBaseUrl() {
             return baseUrl;
@@ -141,6 +143,14 @@ public class AppProperties {
 
         public void setLabel(String label) {
             this.label = label;
+        }
+
+        public Boolean getIncludeStreamUsage() {
+            return includeStreamUsage;
+        }
+
+        public void setIncludeStreamUsage(Boolean includeStreamUsage) {
+            this.includeStreamUsage = includeStreamUsage;
         }
     }
 

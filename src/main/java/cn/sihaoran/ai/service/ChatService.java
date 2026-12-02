@@ -79,6 +79,17 @@ public class ChatService {
         emitter.onTimeout(() -> log.info("SSE timeout, conversationId={}", conversation.getId()));
         emitter.onCompletion(() -> log.debug("SSE completed, conversationId={}", conversation.getId()));
 
+        // 尽早推送 meta，让浏览器尽快进入流式读取，避免长时间空白
+        try {
+            sendEvent(emitter, "meta", Map.of(
+                    "conversationId", conversation.getId(),
+                    "userMessageId", userMessage.getId(),
+                    "model", endpoint.modelId()
+            ));
+        } catch (IOException ex) {
+            throw new BusinessException(502, "建立流式连接失败");
+        }
+
         executor.execute(() -> doStream(emitter, userId, conversation.getId(), history, userMessage.getId(), endpoint));
         return emitter;
     }
@@ -91,12 +102,6 @@ public class ChatService {
                           LlmModelService.ResolvedEndpoint endpoint) {
         StringBuilder full = new StringBuilder();
         try {
-            sendEvent(emitter, "meta", Map.of(
-                    "conversationId", conversationId,
-                    "userMessageId", userMessageId,
-                    "model", endpoint.modelId()
-            ));
-
             LlmUsage usage = llmClient.streamChat(endpoint, history, delta -> {
                 full.append(delta);
                 try {

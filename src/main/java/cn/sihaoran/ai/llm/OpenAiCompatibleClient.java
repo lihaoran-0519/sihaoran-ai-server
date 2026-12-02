@@ -27,7 +27,7 @@ import java.util.function.Consumer;
 
 /**
  * OpenAI Chat Completions 兼容客户端（图灵 / 智谱 / 通义 / DeepSeek 等均可）。
- * 流式：读取 text/event-stream，解析 data: {...} 中的 delta.content 与 usage。
+ * 强制 HTTP/1.1，避免 HTTP/2 缓冲导致前端长时间无首包。
  */
 @Component
 public class OpenAiCompatibleClient {
@@ -42,6 +42,7 @@ public class OpenAiCompatibleClient {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(properties.getLlm().getConnectTimeout())
                 .build();
     }
@@ -58,9 +59,12 @@ public class OpenAiCompatibleClient {
         }
 
         String url = trimTrailingSlash(provider.getBaseUrl()) + "/chat/completions";
+        long started = System.currentTimeMillis();
         try {
-            HttpResponse<InputStream> response = sendStreamRequest(url, endpoint, messages, true);
-            if (response.statusCode() == 400) {
+            // 默认不带 stream_options：多数兼容网关首包更快，也避免个别服务拒识后整段重试
+            boolean wantUsage = Boolean.TRUE.equals(provider.getIncludeStreamUsage());
+            HttpResponse<InputStream> response = sendStreamRequest(url, endpoint, messages, wantUsage);
+            if (wantUsage && response.statusCode() == 400) {
                 String err = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
                 log.info("LLM rejected stream_options, retry without. body={}", err);
                 response = sendStreamRequest(url, endpoint, messages, false);
@@ -73,8 +77,9 @@ public class OpenAiCompatibleClient {
 
             StringBuilder completion = new StringBuilder();
             LlmUsage usage = null;
+            Long firstTokenAt = null;
             try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+                    new InputStreamReader(response.body(), StandardCharsets.UTF_8), 256)) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     if (line.isEmpty() || line.startsWith(":")) {
@@ -92,11 +97,21 @@ public class OpenAiCompatibleClient {
                         usage = chunk.usage();
                     }
                     if (StringUtils.hasText(chunk.delta())) {
+                        if (firstTokenAt == null) {
+                            firstTokenAt = System.currentTimeMillis() - started;
+                            log.info("LLM first token model={} provider={} {}ms",
+                                    endpoint.modelId(), endpoint.providerId(), firstTokenAt);
+                        }
                         completion.append(chunk.delta());
                         onDelta.accept(chunk.delta());
                     }
                 }
             }
+
+            log.info("LLM stream done model={} total={}ms chars={}",
+                    endpoint.modelId(),
+                    System.currentTimeMillis() - started,
+                    completion.length());
 
             if (usage != null && usage.totalTokens() > 0) {
                 return usage;
@@ -130,6 +145,7 @@ public class OpenAiCompatibleClient {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(url))
                 .timeout(llm.getReadTimeout())
+                .version(HttpClient.Version.HTTP_1_1)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + endpoint.provider().getApiKey())
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE)
