@@ -37,6 +37,7 @@ public class ChatService {
     private final OpenAiCompatibleClient llmClient;
     private final AppProperties appProperties;
     private final QuotaService quotaService;
+    private final LlmModelService llmModelService;
     private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "llm-stream");
         t.setDaemon(true);
@@ -48,17 +49,20 @@ public class ChatService {
                        MessageWriteService messageWriteService,
                        OpenAiCompatibleClient llmClient,
                        AppProperties appProperties,
-                       QuotaService quotaService) {
+                       QuotaService quotaService,
+                       LlmModelService llmModelService) {
         this.conversationService = conversationService;
         this.messageRepository = messageRepository;
         this.messageWriteService = messageWriteService;
         this.llmClient = llmClient;
         this.appProperties = appProperties;
         this.quotaService = quotaService;
+        this.llmModelService = llmModelService;
     }
 
     public SseEmitter streamChat(Long userId, ChatRequest request) {
         quotaService.assertHasQuota(userId);
+        LlmModelService.ResolvedEndpoint endpoint = llmModelService.requireEndpoint(request.getModel());
 
         Conversation conversation = conversationService.requireOwned(userId, request.getConversationId());
         String userContent = request.getContent().trim();
@@ -75,7 +79,7 @@ public class ChatService {
         emitter.onTimeout(() -> log.info("SSE timeout, conversationId={}", conversation.getId()));
         emitter.onCompletion(() -> log.debug("SSE completed, conversationId={}", conversation.getId()));
 
-        executor.execute(() -> doStream(emitter, userId, conversation.getId(), history, userMessage.getId()));
+        executor.execute(() -> doStream(emitter, userId, conversation.getId(), history, userMessage.getId(), endpoint));
         return emitter;
     }
 
@@ -83,15 +87,17 @@ public class ChatService {
                           Long userId,
                           Long conversationId,
                           List<LlmChatMessage> history,
-                          Long userMessageId) {
+                          Long userMessageId,
+                          LlmModelService.ResolvedEndpoint endpoint) {
         StringBuilder full = new StringBuilder();
         try {
             sendEvent(emitter, "meta", Map.of(
                     "conversationId", conversationId,
-                    "userMessageId", userMessageId
+                    "userMessageId", userMessageId,
+                    "model", endpoint.modelId()
             ));
 
-            LlmUsage usage = llmClient.streamChat(history, delta -> {
+            LlmUsage usage = llmClient.streamChat(endpoint, history, delta -> {
                 full.append(delta);
                 try {
                     sendEvent(emitter, "delta", Map.of("content", delta));
@@ -106,6 +112,7 @@ public class ChatService {
             Map<String, Object> done = new HashMap<>();
             done.put("assistantMessageId", assistant.getId());
             done.put("content", full.toString());
+            done.put("model", endpoint.modelId());
             done.put("tokenUsedDelta", usage.totalTokens());
             done.put("tokenQuota", after.getTokenQuota());
             done.put("tokenUsed", after.getTokenUsed());

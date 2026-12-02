@@ -13,6 +13,9 @@ public class ChatRequest {
     @Size(max = 20000, message = "消息过长")
     private String content;
 
+    @Size(max = 128, message = "模型 ID 过长")
+    private String model;
+
     public Long getConversationId() {
         return conversationId;
     }
@@ -27,5 +30,13 @@ public class ChatRequest {
 
     public void setContent(String content) {
         this.content = content;
+    }
+
+    public String getModel() {
+        return model;
+    }
+
+    public void setModel(String model) {
+        this.model = model;
     }
 }

@@ -2,6 +2,7 @@ package cn.sihaoran.ai.llm;
 
 import cn.sihaoran.ai.common.BusinessException;
 import cn.sihaoran.ai.config.AppProperties;
+import cn.sihaoran.ai.service.LlmModelService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -25,7 +26,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * OpenAI Chat Completions 兼容客户端（智谱 / 通义 / DeepSeek 等均可）。
+ * OpenAI Chat Completions 兼容客户端（图灵 / 智谱 / 通义 / DeepSeek 等均可）。
  * 流式：读取 text/event-stream，解析 data: {...} 中的 delta.content 与 usage。
  */
 @Component
@@ -45,27 +46,28 @@ public class OpenAiCompatibleClient {
                 .build();
     }
 
-    public LlmUsage streamChat(List<LlmChatMessage> messages, Consumer<String> onDelta) {
-        AppProperties.Llm llm = properties.getLlm();
-        if (!StringUtils.hasText(llm.getApiKey())) {
-            throw new BusinessException(500, "大模型 API Key 未配置，请设置 LLM_API_KEY");
+    public LlmUsage streamChat(LlmModelService.ResolvedEndpoint endpoint,
+                               List<LlmChatMessage> messages,
+                               Consumer<String> onDelta) {
+        AppProperties.Provider provider = endpoint.provider();
+        if (!StringUtils.hasText(provider.getApiKey())) {
+            throw new BusinessException(500, "大模型 API Key 未配置");
         }
-        if (!StringUtils.hasText(llm.getBaseUrl())) {
+        if (!StringUtils.hasText(provider.getBaseUrl())) {
             throw new BusinessException(500, "大模型 baseUrl 未配置");
         }
 
-        String url = trimTrailingSlash(llm.getBaseUrl()) + "/chat/completions";
+        String url = trimTrailingSlash(provider.getBaseUrl()) + "/chat/completions";
         try {
-            HttpResponse<InputStream> response = sendStreamRequest(url, messages, true);
+            HttpResponse<InputStream> response = sendStreamRequest(url, endpoint, messages, true);
             if (response.statusCode() == 400) {
-                // 部分兼容服务不支持 stream_options，去掉后重试
                 String err = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
                 log.info("LLM rejected stream_options, retry without. body={}", err);
-                response = sendStreamRequest(url, messages, false);
+                response = sendStreamRequest(url, endpoint, messages, false);
             }
             if (response.statusCode() >= 400) {
                 String err = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
-                log.warn("LLM HTTP {}: {}", response.statusCode(), err);
+                log.warn("LLM HTTP {} model={}: {}", response.statusCode(), endpoint.modelId(), err);
                 throw new BusinessException(502, mapProviderError(response.statusCode(), err));
             }
 
@@ -107,17 +109,18 @@ public class OpenAiCompatibleClient {
             Thread.currentThread().interrupt();
             throw new BusinessException(502, "调用大模型被中断");
         } catch (Exception ex) {
-            log.error("LLM stream failed", ex);
+            log.error("LLM stream failed, model={}", endpoint.modelId(), ex);
             throw new BusinessException(502, "调用大模型失败，请稍后重试");
         }
     }
 
     private HttpResponse<InputStream> sendStreamRequest(String url,
+                                                        LlmModelService.ResolvedEndpoint endpoint,
                                                         List<LlmChatMessage> messages,
                                                         boolean includeUsageOption) throws Exception {
         AppProperties.Llm llm = properties.getLlm();
         Map<String, Object> body = new HashMap<>();
-        body.put("model", llm.getModel());
+        body.put("model", endpoint.modelId());
         body.put("messages", messages);
         body.put("stream", true);
         if (includeUsageOption) {
@@ -127,7 +130,7 @@ public class OpenAiCompatibleClient {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(url))
                 .timeout(llm.getReadTimeout())
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + llm.getApiKey())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + endpoint.provider().getApiKey())
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
@@ -191,7 +194,6 @@ public class OpenAiCompatibleClient {
         if (status == 429) {
             return "大模型请求过于频繁，请稍后重试";
         }
-        // 部分兼容服务不认 stream_options，由上层重试不带该字段；此处仅映射文案
         if (body != null && body.length() > 200) {
             return "大模型服务异常 (" + status + ")";
         }

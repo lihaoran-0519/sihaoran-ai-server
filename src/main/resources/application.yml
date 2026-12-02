@@ -29,14 +29,62 @@ app:
     access-token-ttl: 2h
     refresh-token-ttl: 7d
   llm:
-    # OpenAI 兼容：换通义/DeepSeek 只改这三项
-    base-url: ${LLM_BASE_URL:https://open.bigmodel.cn/api/paas/v4}
-    api-key: ${LLM_API_KEY:}
-    model: ${LLM_MODEL:glm-4.7-flash}
+    default-model: ${LLM_DEFAULT_MODEL:turing/gpt-4o-mini}
     connect-timeout: 10s
     read-timeout: 120s
-    # 单次请求最多带入的历史消息条数（含本次用户消息）
     max-history-messages: 40
+    providers:
+      turing:
+        label: Turing
+        base-url: ${TURING_BASE_URL:https://live-turing.cn.llm.tcljd.com/api/v1}
+        api-key: ${TURING_API_KEY:}
+      zhipu:
+        label: 智谱
+        base-url: ${LLM_BASE_URL:https://open.bigmodel.cn/api/paas/v4}
+        api-key: ${LLM_API_KEY:}
+    models:
+      - id: turing/gpt-4o-mini
+        name: GPT-4o mini
+        provider: turing
+      - id: turing/gpt-4o
+        name: GPT-4o
+        provider: turing
+      - id: turing/gpt-4.1-mini
+        name: GPT-4.1 mini
+        provider: turing
+      - id: turing/gpt-4.1
+        name: GPT-4.1
+        provider: turing
+      - id: turing/gpt-5-mini
+        name: GPT-5 mini
+        provider: turing
+      - id: turing/gpt-5-chat
+        name: GPT-5 Chat
+        provider: turing
+      - id: turing/claude-haiku-4.5
+        name: Claude Haiku 4.5
+        provider: turing
+      - id: turing/claude-opus-4.6
+        name: Claude Opus 4.6
+        provider: turing
+      - id: deepseek-flash
+        name: DeepSeek Flash
+        provider: turing
+      - id: deepseek-v4-pro
+        name: DeepSeek V4 Pro
+        provider: turing
+      - id: kimi-k2.6
+        name: Kimi K2.6
+        provider: turing
+      - id: doubao-seed-2.1-turbo
+        name: 豆包 Seed 2.1 Turbo
+        provider: turing
+      - id: glm-5.3-flash
+        name: GLM-5.3 Flash
+        provider: zhipu
+      - id: glm-4.7-flash
+        name: GLM-4.7 Flash
+        provider: zhipu
   cors:
     allowed-origins:
       - http://localhost:5173
