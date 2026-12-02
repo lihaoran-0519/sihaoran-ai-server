@@ -29,7 +29,7 @@ app:
     access-token-ttl: 2h
     refresh-token-ttl: 7d
   llm:
-    default-model: ${LLM_DEFAULT_MODEL:turing/gpt-4o-mini}
+    default-model: ${LLM_DEFAULT_MODEL:glm-5.3-flash}
     connect-timeout: 10s
     read-timeout: 120s
     max-history-messages: 40
